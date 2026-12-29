@@ -1,0 +1,20 @@
+name: userdata
+on:
+  workflow_dispatch:
+jobs:
+  userdata:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build root image
+        run: |
+          git clone https://github.com/UniXNU/UniXNU.git ../UniXNU
+          cd ../UniXNU
+          git checkout 8d507acef18c003e276199af3a72edecf27fa881
+          ./unixnu build userdata -D ../unixnu-sheng --os macos-27
+      - uses: actions/upload-artifact@v4
+        with:
+          name: userdata-root
+          path: ../UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/userdata/userdata-root.img
+          retention-days: 1
