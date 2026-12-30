@@ -72,8 +72,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: zus12873/UniXNU-sheng
+          ref: 367aba21016358c0ad2ce2d08fef32a514ab0136
           path: device
-          submodules: recursive
+          submodules: false
 
       - name: resolve refs and build paths
         id: refs
@@ -85,37 +87,9 @@ jobs:
           OS_INPUT: ${{ (inputs.os || 'macos') }}
           PAGE_INPUT: ${{ (inputs.page_size || '16k') }}
         run: |
-          eval "$(python3 - device/configs/companion-pins.toml <<'PY'
-          import re, shlex, sys
-          from pathlib import Path
-
-          text = Path(sys.argv[1]).read_text(encoding='utf-8')
-          pins = {}
-          try:
-              import tomllib
-              data = tomllib.loads(text)
-              for key in ('unixnu', 'nativemetal', 'uefi'):
-                  pins[key] = data['companion'][key]['commit']
-          except ModuleNotFoundError:
-              sec = None
-              for raw in text.splitlines():
-                  line = raw.split('#', 1)[0].strip()
-                  if not line:
-                      continue
-                  m = re.match(r'^\[companion\.([a-z0-9_]+)\]$', line)
-                  if m:
-                      sec = m.group(1)
-                      continue
-                  m = re.match(r'^commit\s*=\s*"([0-9a-fA-F]{40})"$', line)
-                  if sec and m:
-                      pins[sec] = m.group(1)
-          for key in ('unixnu', 'nativemetal', 'uefi'):
-              sha = pins.get(key, '')
-              if not re.fullmatch(r'[0-9a-f]{40}', sha):
-                  raise SystemExit(f'Invalid or missing 40-hex commit for companion.{key}: {sha!r}')
-              print(f'PIN_{key.upper()}={shlex.quote(sha)}')
-          PY
-          )"
+          PIN_UNIXNU=716bf7aa7ca58e9b3483d4f2b3bf3841b6c5daaa
+          PIN_NATIVEMETAL=075856095fb2deae8e5b3e92da80a7fcae8124ed
+          PIN_UEFI=ec496e3ff2d4edf7df3fb06800397f44d776820c
           resolve_ref() {
             local repo="$1"
             local override="$2"
@@ -179,7 +153,7 @@ jobs:
           repository: zus12873/UniXNU
           ref: ${{ steps.refs.outputs.unixnu_ref }}
           path: UniXNU
-          submodules: recursive
+          submodules: false
       - uses: actions/checkout@v4
         with:
           repository: zus12873/NativeMetal
@@ -191,6 +165,22 @@ jobs:
           ref: ${{ steps.refs.outputs.uefi_ref }}
           path: uefi-sheng
           submodules: false
+
+      - name: submodules from zus forks and board Data size
+        env:
+          INPUT_DATA_GIB: ${{ (inputs.data_size_gib || '88') }}
+        run: |
+          git config --global url."https://github.com/zus12873/".insteadOf "https://github.com/UniXNU/"
+          git -C device submodule update --init --recursive
+          git -C UniXNU submodule update --init --recursive
+          python3 - "$INPUT_DATA_GIB" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path('device/board.toml')
+          t = p.read_text()
+          assert '"data_gib" = 210' in t, 'macOS data_gib line not found'
+          p.write_text(t.replace('"data_gib" = 210', f'"data_gib" = {sys.argv[1]}'))
+          print('board macOS data_gib ->', sys.argv[1])
+          PY
 
       - name: select Xcode
         run: |
@@ -280,7 +270,7 @@ jobs:
           seed = sys.argv[1].lower()
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write('seed=' + seed + '\n')
-              out.write('key=data-seed-v3-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
+              out.write('key=data-seed-v4-huanmeng367-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
           PY
 
       - uses: actions/cache@v4
@@ -331,7 +321,7 @@ jobs:
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed-key.outputs.seed }}
           UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
-          UNIXNU_DATA_GIB: ${{ (inputs.data_size_gib || '88') }}
+          UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=12
           GITHUB_TOKEN: ${{ github.token }}
           INIT_DATA: 'true'
           OS_PROFILE: ${{ (inputs.os || 'macos') }}
@@ -344,12 +334,13 @@ jobs:
             echo "::warning::UNIXNU_LAB_PASSWORD is not set; using public default password 'password' for user 'unixnu'. Change it after first login!"
           fi
           args=(
-            --os "$OS_PROFILE"
-            --page-size "$PAGE_SIZE"
-            --ram "$RAM_TARGET"
+            --os macos-27
+            --target RELEASE
             --gpu-backend native
-            --unixnu ../UniXNU
             --uefi ../uefi-sheng
+            --kernel-arg dp=3
+            --kernel-arg gpu-acd=1
+            --kernel-arg gpu-ifpc=1
           )
           if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
             args+=(--init-data)
