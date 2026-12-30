@@ -328,6 +328,8 @@ jobs:
           PAGE_SIZE: ${{ steps.refs.outputs.effective_page }}
           RAM_TARGET: ${{ (inputs.ram || '12gb') }}
           USES_SEED: ${{ steps.refs.outputs.uses_seed }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+          INPUT_DATA_GIB: ${{ (inputs.data_size_gib || '88') }}
         run: |
           if [ -z "$UNIXNU_LAB_PASSWORD" ]; then
             export UNIXNU_LAB_PASSWORD="password"
@@ -345,7 +347,33 @@ jobs:
           if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
             args+=(--init-data)
           fi
-          scripts/package.sh "${args[@]}"
+          # huanmeng pin runtime.py: a missing seed with data_seed_tool set always
+          # aborts (no auto-create on --init-data, unlike current official core),
+          # printing the exact sudo seed command. First pass fetches/decrypts the
+          # IPSW OS image and stops there; create the seed as root per that hint,
+          # then build again (the documented rerun flow). A preserved seed
+          # (cache/URL) skips this and builds in one pass.
+          SEED="$GITHUB_WORKSPACE/$WORK_DIR/runtime/data.dbr"
+          if [ "$USES_SEED" = true ] && [ ! -f "$SEED" ]; then
+            set +e
+            scripts/package.sh "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/package-first-pass.log"
+            first_status=${PIPESTATUS[0]}
+            set -e
+            if [ "$first_status" -ne 0 ]; then
+              grep -q 'No Data seed' "$RUNNER_TEMP/package-first-pass.log" || exit "$first_status"
+              OS_IMAGES=("$GITHUB_WORKSPACE"/UniXNU/out/ipsw/*/*.dmg)
+              [ "${#OS_IMAGES[@]}" -eq 1 ] || { echo "expected exactly one IPSW OS dmg, got: ${OS_IMAGES[*]}" >&2; exit 1; }
+              mkdir -p "$(dirname "$SEED")"
+              sudo -n python3 "$GITHUB_WORKSPACE/$WORK_DIR/tree/scripts/make-macos-data-seed.py" \
+                "${OS_IMAGES[0]}" "$SEED" --gib "$INPUT_DATA_GIB"
+              sudo -n chown "$(id -u)" "$SEED"
+            fi
+          fi
+          if [ ! -f "$SEED" ] || [ "$USES_SEED" != true ]; then
+            scripts/package.sh "${args[@]}"
+          elif [ "${first_status:-1}" -ne 0 ]; then
+            scripts/package.sh "${args[@]}"
+          fi
 
       - uses: actions/cache/save@v4
         if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
