@@ -184,23 +184,27 @@ jobs:
 
       - name: select Xcode
         run: |
+          # Probe newest-first: pick first Xcode whose MacOSX SDK has
+          # mach/mach.h and whose iPhoneOS SDK exists (26.6 preferred).
           XCODE_DEV=""
-          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
-            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
-          else
-            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
-            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
-              XCODE_DEV="$LATEST_26/Contents/Developer"
-            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
-              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
-            fi
-          fi
-          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          for v in 26.6 26.5 26.4.1 26.3 26.2 26.1.1 26.0.1; do
+            CAND="/Applications/Xcode_${v}.app/Contents/Developer"
+            [ -d "$CAND" ] || continue
+            MAC_H="$CAND/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/mach/mach.h"
+            IOS_SDK="$CAND/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
+            echo "probe Xcode $v: mach.h $([ -f "$MAC_H" ] && echo ok || echo MISSING), iPhoneOS.sdk $([ -d "$IOS_SDK" ] && echo ok || echo MISSING)"
+            if [ -f "$MAC_H" ] && [ -d "$IOS_SDK" ]; then XCODE_DEV="$CAND"; break; fi
+          done
+          [ -n "$XCODE_DEV" ] || { echo "No Xcode with complete MacOSX+iPhoneOS SDKs found" >&2; ls /Applications | grep -i xcode >&2; exit 1; }
+          echo "selected Xcode: $XCODE_DEV"
           echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
           sudo xcode-select -s "$XCODE_DEV"
           [ "$(xcode-select -p)" = "$XCODE_DEV" ] || { echo "xcode-select -p is $(xcode-select -p), expected $XCODE_DEV" >&2; exit 1; }
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk macosx --show-sdk-path
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-path
+          df -h /
 
       - name: tools
         run: |
@@ -236,6 +240,10 @@ jobs:
           fi
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
+          # huanmeng pin docs + NativeMetal plugin hard-require Rust 1.98.0
+          # with rust-src; stable alone leaves rust_src missing.
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          rustc +1.98.0 --version
 
           # Fail fast, naming the tool, before building.
           ok=1
