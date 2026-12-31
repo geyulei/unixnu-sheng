@@ -333,6 +333,7 @@ jobs:
           git -C device/drivers/Ath12kWifi rev-parse HEAD
           grep -E 'CONFIG_TLS|CONFIG_DRIVER' device/drivers/Ath12kWifi/userspace/supplicant.config
           compgen -e | grep '^CONFIG_' || echo "no CONFIG_ env vars"
+          python3 device/drivers/Ath12kWifi/tools/fetch-sources.py
           python3 device/drivers/Ath12kWifi/tools/prepare-supplicant.py
           CFG=device/drivers/Ath12kWifi/out/wpa-src/wpa_supplicant/.config
           ls -l "$CFG"
