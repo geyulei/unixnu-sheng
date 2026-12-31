@@ -368,6 +368,10 @@ jobs:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
           INPUT_DATA_GIB: ${{ (inputs.data_size_gib || '88') }}
         run: |
+          # Runner default SDKROOT/MACOSX_DEPLOYMENT_TARGET can flip XNU
+          # MakeInc PLATFORM to MacOSX and break kernel link (kmod symbols).
+          echo "SDKROOT=${SDKROOT:-<unset>} MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-<unset>}"
+          unset SDKROOT MACOSX_DEPLOYMENT_TARGET IPHONEOS_DEPLOYMENT_TARGET
           if [ -z "$UNIXNU_LAB_PASSWORD" ]; then
             export UNIXNU_LAB_PASSWORD="password"
             echo "::warning::UNIXNU_LAB_PASSWORD is not set; using public default password 'password' for user 'unixnu'. Change it after first login!"
