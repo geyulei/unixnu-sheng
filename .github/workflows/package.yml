@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       os:
-        description: "OS profile of the images"
+        description: "OS profile of the images (only macos is supported by this workflow)"
         type: choice
-        options: ["macos", "27", "26", "17"]
+        options: ["macos"]
         default: "macos"
       page_size:
         description: "CPU page size (16k/4k hybrid default for macos/27; 4k optional or required for 26/17)"
@@ -23,7 +23,7 @@ on:
         options: ["16k", "4k"]
         default: "16k"
       ram:
-        description: "UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)"
+        description: "Artifact naming label only (single boot.img is built)"
         type: choice
         options: ["all", "8gb", "12gb", "16gb"]
         default: "all"
@@ -40,7 +40,7 @@ on:
         type: boolean
         default: true
       data_size_gib:
-        description: "Optional Data partition size in GiB (empty: board.toml default)"
+        description: "Optional Data partition size in GiB (empty: 88 GiB)"
         type: string
         default: ""
       unique_chip_id:
@@ -61,7 +61,7 @@ permissions:
 
 concurrency:
   group: package-${{ github.ref }}-${{ (inputs.os || 'macos') }}-${{ (inputs.page_size || '16k') }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   package:
@@ -197,6 +197,8 @@ jobs:
           fi
           [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
           echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          sudo xcode-select -s "$XCODE_DEV"
+          [ "$(xcode-select -p)" = "$XCODE_DEV" ] || { echo "xcode-select -p is $(xcode-select -p), expected $XCODE_DEV" >&2; exit 1; }
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
@@ -291,7 +293,7 @@ jobs:
       - name: prepare preserved Data seed
         if: steps.refs.outputs.uses_seed == 'true'
         env:
-          INIT_DATA: 'true'
+          INIT_DATA: ${{ github.event_name == 'push' || inputs.init_data }}
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
           python3 - <<'PY'
@@ -323,7 +325,7 @@ jobs:
           UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
           UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=12
           GITHUB_TOKEN: ${{ github.token }}
-          INIT_DATA: 'true'
+          INIT_DATA: ${{ github.event_name == 'push' || inputs.init_data }}
           OS_PROFILE: ${{ (inputs.os || 'macos') }}
           PAGE_SIZE: ${{ steps.refs.outputs.effective_page }}
           RAM_TARGET: ${{ (inputs.ram || '12gb') }}
