@@ -461,3 +461,11 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/payload/payload.img
             ${{ steps.refs.outputs.work_dir }}/kernel/kernel.macho
             ${{ steps.refs.outputs.work_dir }}/package.manifest.json
+
+      - name: upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs
+          path: "**/*.log"
+          if-no-files-found: ignore
