@@ -333,6 +333,13 @@ jobs:
           git -C device/drivers/Ath12kWifi rev-parse HEAD
           grep -E 'CONFIG_TLS|CONFIG_DRIVER' device/drivers/Ath12kWifi/userspace/supplicant.config
           compgen -e | grep '^CONFIG_' || echo "no CONFIG_ env vars"
+          # freebsd lock ref is a moving branch; pre-clone at locked commit
+          FB=device/drivers/Ath12kWifi/deps/freebsd
+          if [ ! -d "$FB" ]; then
+            git clone -q --depth 1 --filter=blob:none --sparse https://github.com/freebsd/freebsd-src.git "$FB"
+            git -C "$FB" fetch -q --depth 1 origin 95719d8a895bf8170851e9844d9b4092b1d2b6fe
+            git -C "$FB" checkout -q FETCH_HEAD
+          fi
           python3 device/drivers/Ath12kWifi/tools/fetch-sources.py
           python3 device/drivers/Ath12kWifi/tools/prepare-supplicant.py
           CFG=device/drivers/Ath12kWifi/out/wpa-src/wpa_supplicant/.config
@@ -418,7 +425,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: installation-seed-${{ (inputs.os || 'macos') }}-${{ steps.refs.outputs.effective_page }}
-          retention-days: 1
+          retention-days: 7
           path: |
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
@@ -427,7 +434,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: images-${{ (inputs.os || 'macos') }}-${{ steps.refs.outputs.effective_page }}${{ (inputs.ram || '12gb') == 'all' && '' || format('-{0}', (inputs.ram || '12gb')) }}
-          retention-days: 1
+          retention-days: 7
           if-no-files-found: error
           path: |
             ${{ steps.refs.outputs.work_dir }}/boot/boot*.img
