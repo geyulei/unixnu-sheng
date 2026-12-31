@@ -326,6 +326,25 @@ jobs:
               raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
           PY
 
+      - name: preflight supplicant config
+        run: |
+          # Pin config is internal TLS + SHENG driver; a defconfig fallback
+          # (NL80211/openssl) cannot link or run on the tablet. Fail fast.
+          git -C device/drivers/Ath12kWifi rev-parse HEAD
+          grep -E 'CONFIG_TLS|CONFIG_DRIVER' device/drivers/Ath12kWifi/userspace/supplicant.config
+          compgen -e | grep '^CONFIG_' || echo "no CONFIG_ env vars"
+          python3 device/drivers/Ath12kWifi/tools/prepare-supplicant.py
+          CFG=device/drivers/Ath12kWifi/out/wpa-src/wpa_supplicant/.config
+          ls -l "$CFG"
+          if ! grep -q 'CONFIG_TLS=internal' "$CFG" || ! grep -q 'CONFIG_DRIVER_SHENG=y' "$CFG"; then
+            echo "supplicant .config wrong, rebuilding staged tree" >&2
+            cat "$CFG" >&2
+            rm -rf device/drivers/Ath12kWifi/out/wpa-src
+            python3 device/drivers/Ath12kWifi/tools/prepare-supplicant.py
+            ls -l "$CFG"
+            grep -q 'CONFIG_TLS=internal' "$CFG" && grep -q 'CONFIG_DRIVER_SHENG=y' "$CFG" || { echo "supplicant .config still wrong" >&2; cat "$CFG" >&2; exit 1; }
+          fi
+          echo "supplicant config ok: internal TLS + SHENG"
       - name: package
         working-directory: device
         env:
