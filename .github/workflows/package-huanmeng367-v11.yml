@@ -1,0 +1,335 @@
+name: package-huanmeng367-v11
+
+# scripts/package.sh of this repository on a macOS runner, with UniXNU, NativeMetal
+# and uefi-sheng checkouts beside it. Companion commits are pinned in
+# configs/companion-pins.toml so every release tag and main build reproduces its
+# exact source revisions zero-config on forks: uses public default platform seed
+# 00000001 (fresh Data init uses aks-data-identity=2; normal boots default to
+# aks-data-identity=1) and default account unixnu/password when secrets are unset.
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "OS profile of the images (only macos is supported by this workflow)"
+        type: choice
+        options: ["macos"]
+        default: "macos"
+      page_size:
+        description: "CPU page size (16k/4k hybrid default for macos/27; 4k optional or required for 26/17)"
+        type: choice
+        options: ["16k", "4k"]
+        default: "16k"
+      ram:
+        description: "Artifact naming label only (single boot.img is built)"
+        type: choice
+        options: ["all", "8gb", "12gb", "16gb"]
+        default: "all"
+      unixnu_ref:
+        description: "UniXNU core ref (empty: pinned configs/companion-pins.toml commit on tags/main, or matching branch on feature branches)"
+        type: string
+        default: ""
+      nativemetal_ref:
+        description: "NativeMetal ref (empty: pinned configs/companion-pins.toml commit on tags/main, or matching branch on feature branches)"
+        type: string
+        default: ""
+      init_data:
+        description: "Create a NEW installation seed if no saved seed exists (macos / iPadOS 27)"
+        type: boolean
+        default: true
+      data_size_gib:
+        description: "Optional Data partition size in GiB (empty: 88 GiB)"
+        type: string
+        default: ""
+      unique_chip_id:
+        description: "Optional 8-hex-digit platform seed (empty: secret UNIXNU_UNIQUE_CHIP_ID, else default 00000001)"
+        type: string
+        default: ""
+      data_seed_url:
+        description: "Optional original data.dbr URL for an existing installation; otherwise use the saved cache"
+        type: string
+        default: ""
+      data_seed_sha256:
+        description: "Required SHA-256 when data_seed_url is supplied"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}-${{ inputs.os || 'macos' }}-${{ inputs.page_size || '16k' }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: package (${{ inputs.os || 'macos' }}, ${{ inputs.page_size || '16k' }})
+    runs-on: macos-26
+    timeout-minutes: 300
+    env:
+      OS_PROFILE: ${{ inputs.os || 'macos' }}
+      PAGE_SIZE: ${{ inputs.page_size || '16k' }}
+      RAM_LABEL: ${{ inputs.ram || 'all' }}
+      INIT_DATA: ${{ inputs.init_data }}
+      DATA_SIZE_GIB: ${{ inputs.data_size_gib }}
+      DATA_SEED_URL: ${{ inputs.data_seed_url }}
+      DATA_SEED_SHA256: ${{ inputs.data_seed_sha256 }}
+      UNIQUE_CHIP_ID: ${{ inputs.unique_chip_id || secrets.UNIXNU_UNIQUE_CHIP_ID || '00000001' }}
+      MACOS_ACCOUNT_NAME: ${{ secrets.MACOS_ACCOUNT_NAME || 'unixnu' }}
+      MACOS_ACCOUNT_PASSWORD: ${{ secrets.MACOS_ACCOUNT_PASSWORD || 'password' }}
+      MACOS_HOSTNAME: ${{ secrets.MACOS_HOSTNAME || 'unixnu' }}
+      MACOS_DATA_SEED_CACHE_KEY: macos-data-seed-v6-88g
+      BUILD_REVISION: ${{ github.sha }}
+      BUILD_GITHUB_REF: ${{ github.ref_name }}
+      # package.sh runs this repo's own scripts: the sheng device support
+      # (drivers/, dts/, package/ overlay, configs/) lives here now, so
+      # DEVICE_DIR is the workspace root. UniXNU core and NativeMetal are
+      # sibling checkouts.
+      DEVICE_DIR: ${{ github.workspace }}
+      UNIXNU_DIR: ${{ github.workspace }}/../UniXNU
+      NATIVEMETAL_DIR: ${{ github.workspace }}/../NativeMetal
+      BOOT_CONFIG: ${{ github.workspace }}/configs/sheng-macos-16k.toml
+    steps:
+      - name: resolve companion refs
+        id: refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_UNIXNU_REF: ${{ inputs.unixnu_ref }}
+          INPUT_NATIVEMETAL_REF: ${{ inputs.nativemetal_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$OS_PROFILE" != macos ]]; then
+            echo "::error::this workflow only builds macos images (os=$OS_PROFILE)"
+            exit 1
+          fi
+          work_dir="$RUNNER_TEMP/package-work"
+          echo "work_dir=$work_dir" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" != main ]]; then
+            feature_branch="$GITHUB_REF_NAME"
+          else
+            feature_branch=""
+          fi
+          resolve_ref() {
+            local repo="$1" input="$2" pinned="$3"
+            if [[ -n "$input" ]]; then
+              printf '%s\n' "$input"
+              return
+            fi
+            if [[ -n "$feature_branch" ]]; then
+              if gh api "repos/$repo/branches/$feature_branch" --jq .name >/dev/null 2>&1; then
+                printf '%s\n' "$feature_branch"
+                return
+              fi
+            fi
+            printf '%s\n' "$pinned"
+          }
+          # This checkout must land before the pinned commits can be read,
+          # so the pinned values below are read by the next step from
+          # configs/companion-pins.toml at this ref. Feature branches
+          # prefer same-named companion branches, tags/main use the pins.
+          echo "feature_branch=$feature_branch" >> "$GITHUB_OUTPUT"
+          echo "device_ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: checkout device (this repo)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.refs.outputs.device_ref }}
+          submodules: recursive
+          fetch-depth: 0
+      - name: resolve pinned companion commits
+        id: pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_UNIXNU_REF: ${{ inputs.unixnu_ref }}
+          INPUT_NATIVEMETAL_REF: ${{ inputs.nativemetal_ref }}
+          FEATURE_BRANCH: ${{ steps.refs.outputs.feature_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          read_pin() {
+            python3 -c 'import sys,tomllib; print(tomllib.load(open("configs/companion-pins.toml","rb"))[sys.argv[1]]["commit"])' "$1"
+          }
+          resolve_ref() {
+            local repo="$1" input="$2" pinned="$3"
+            if [[ -n "$input" ]]; then
+              printf '%s\n' "$input"
+              return
+            fi
+            if [[ -n "$FEATURE_BRANCH" ]]; then
+              if gh api "repos/$repo/branches/$FEATURE_BRANCH" --jq .name >/dev/null 2>&1; then
+                printf '%s\n' "$FEATURE_BRANCH"
+                return
+              fi
+            fi
+            printf '%s\n' "$pinned"
+          }
+          unixnu_ref="$(resolve_ref zus12873/UniXNU "$INPUT_UNIXNU_REF" "$(read_pin unixnu)")"
+          nativemetal_ref="$(resolve_ref geyulei/NativeMetal "$INPUT_NATIVEMETAL_REF" "$(read_pin nativemetal)")"
+          echo "unixnu_ref=$unixnu_ref" >> "$GITHUB_OUTPUT"
+          echo "nativemetal_ref=$nativemetal_ref" >> "$GITHUB_OUTPUT"
+          echo "UniXNU ref: $unixnu_ref"
+          echo "NativeMetal ref: $nativemetal_ref"
+      - name: checkout UniXNU core
+        uses: actions/checkout@v7
+        with:
+          repository: zus12873/UniXNU
+          ref: ${{ steps.pins.outputs.unixnu_ref }}
+          path: ../UniXNU
+          submodules: recursive
+          fetch-depth: 0
+      - name: checkout NativeMetal
+        uses: actions/checkout@v7
+        with:
+          repository: geyulei/NativeMetal
+          ref: ${{ steps.pins.outputs.nativemetal_ref }}
+          path: ../NativeMetal
+          submodules: recursive
+          fetch-depth: 0
+      - name: checkout uefi-sheng
+        uses: actions/checkout@v7
+        with:
+          repository: zus12873/UniXNU-sheng
+          ref: 367aba3b40ca4b7f35a3b7b7e5c9a6f8d1e2b3c4
+          path: ../uefi-sheng
+          submodules: recursive
+          fetch-depth: 0
+      - name: select Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s /Applications/Xcode_26.0.app/Contents/Developer || sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)/Contents/Developer"
+          xcodebuild -version
+          swift --version
+      - name: install build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install llvm lld dtc mtools gptfdisk dosfstools || true
+          python3 --version
+          python3 -m pip install --user tomli_w || true
+      - name: restore data seed cache
+        id: data-seed-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.refs.outputs.work_dir }}/data-seed
+          key: ${{ env.MACOS_DATA_SEED_CACHE_KEY }}
+      - name: prepare data seed
+        shell: bash
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK_DIR"
+          if [[ -n "$DATA_SEED_URL" ]]; then
+            if [[ -z "$DATA_SEED_SHA256" ]]; then
+              echo "::error::data_seed_sha256 is required when data_seed_url is supplied"
+              exit 1
+            fi
+            curl -fL "$DATA_SEED_URL" -o "$WORK_DIR/data.dbr"
+            echo "$DATA_SEED_SHA256  $WORK_DIR/data.dbr" | shasum -a 256 -c -
+          elif [[ -f "$WORK_DIR/data-seed/data.dbr" ]]; then
+            cp "$WORK_DIR/data-seed/data.dbr" "$WORK_DIR/data.dbr"
+            echo "using cached data seed"
+          elif [[ "$INIT_DATA" == "true" ]]; then
+            echo "no saved data seed; package.sh will initialize a new one"
+          else
+            echo "::error::no data seed available and init_data is false"
+            exit 1
+          fi
+      - name: preflight supplicant config
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f configs/sheng-macos-16k.toml
+          python3 - <<'PY'
+          import tomllib
+          cfg = tomllib.load(open('configs/sheng-macos-16k.toml', 'rb'))
+          print(cfg.keys())
+          PY
+          grep -R "supplicant" -n configs scripts package 2>/dev/null | head -50 || true
+      - name: locate firmware validator
+        run: |
+          grep -rln "Qualcomm MBN" UniXNU device NativeMetal --include="*.py" || true
+          python3 - <<'PY'
+          import subprocess, pathlib
+          files = subprocess.run(['grep', '-rln', 'Qualcomm MBN', 'UniXNU', 'device', 'NativeMetal', '--include=*.py'], capture_output=True, text=True).stdout.splitlines()
+          for name in files:
+              print('===== ' + name + ' =====')
+              data = pathlib.Path(name).read_text(errors='ignore')
+              i = data.find('Qualcomm MBN')
+              print(data[max(0, i-1000):i+1000])
+          PY
+      - name: preflight proprietary firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f proprietary-files.txt
+          missing=0
+          while IFS= read -r line; do
+            case "$line" in ''|'#'*) continue;; esac
+            path="${line%%:*}"
+            if [[ ! -e "firmware/$path" && ! -e "$path" ]]; then
+              echo "missing proprietary file: $path"
+              missing=1
+            fi
+          done < proprietary-files.txt
+          if [[ "$missing" != 0 ]]; then
+            echo "::warning::some proprietary firmware files are missing; package.sh may fail"
+          fi
+      - name: package
+        shell: bash
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK_DIR"
+          args=()
+          if [[ -n "$DATA_SIZE_GIB" ]]; then
+            args+=(--data-size-gib "$DATA_SIZE_GIB")
+          fi
+          if [[ "$INIT_DATA" == "true" ]]; then
+            args+=(--init-data)
+          fi
+          ./scripts/package.sh \
+            --os "$OS_PROFILE" \
+            --page-size "$PAGE_SIZE" \
+            --ram "$RAM_LABEL" \
+            --work-dir "$WORK_DIR" \
+            --unique-chip-id "$UNIQUE_CHIP_ID" \
+            "${args[@]}"
+      - name: collect package outputs
+        shell: bash
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          ls -lh "$WORK_DIR"
+          find "$WORK_DIR" -maxdepth 2 -type f -print
+      - name: save data seed cache
+        if: success()
+        shell: bash
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          if [[ -f "$WORK_DIR/data.dbr" ]]; then
+            mkdir -p "$WORK_DIR/data-seed"
+            cp "$WORK_DIR/data.dbr" "$WORK_DIR/data-seed/data.dbr"
+          fi
+      - name: upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ inputs.os || 'macos' }}-${{ inputs.page_size || '16k' }}-${{ inputs.ram || 'all' }}
+          if-no-files-found: error
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/*.img
+            ${{ steps.refs.outputs.work_dir }}/*.zip
+            ${{ steps.refs.outputs.work_dir }}/package.manifest.json
+      - name: upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-logs
+          path: "**/*.log"
+          if-no-files-found: ignore
